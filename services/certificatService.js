@@ -11,11 +11,11 @@ exports.generateAttestationPDF = (data) => {
 
   const { authorName, title, domain, manuscriptId, date } = data;
 
-  // --- OPTION : CHARGEMENT DU LOGO ---
+  // --- OPTION : CHARGEMENT DU LOGO  ---
   // On suppose que votre logo est dans un dossier 'assets' à la racine du backend
   let logoBase64 = "";
   try {
-    const logoPath = path.join(__dirname, "../assets/logo.png");
+    const logoPath = path.join(__dirname, "../assets/logo/logo.png");
     const logoBuffer = fs.readFileSync(logoPath);
     logoBase64 = logoBuffer.toString('base64');
   } catch (err) {

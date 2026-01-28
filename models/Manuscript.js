@@ -124,6 +124,17 @@ const ManuscriptSchema = new mongoose.Schema({
     ],
     default: 'payment_pending' 
   },
+  publicationData: {
+    publishedAt: Date,
+    journalId: String,
+    volume: String,
+    issue: String,
+    pages: String,
+    doi: String,
+    price: Number,
+    isbn: String,
+    publisher: { type: mongoose.Schema.Types.ObjectId, ref: 'User' }
+},
   reviews: [reviewSchema],
   assignedReviewers: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   // Dans ManuscriptSchema

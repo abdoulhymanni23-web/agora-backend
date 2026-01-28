@@ -1,16 +1,16 @@
 const express = require('express');
 const router = express.Router();
-const { getProducts } = require('../controllers/shopController');
-const { initiateMobileMoneyPayment, paymentCallback } = require('../controllers/paymentController');
-const { protect } = require('../middleware/auth');
+const shopController = require('../controllers/shopController');
+const { protect, restrictTo, authorize } = require('../middleware/auth');
 
-// Boutique publique
-router.get('/products', getProducts);
+// ROUTES PUBLIQUES
+router.get('/', shopController.getAllProducts);
+router.get('/featured', shopController.getFeaturedProducts);
+router.get('/categories', shopController.getCategories);
+router.get('/:id', shopController.getProductById);
 
-// Paiement (Achat)
-router.post('/checkout/mobile-money', protect, initiateMobileMoneyPayment);
-
-// Webhook pour le prestataire (sans protection JWT car appelé par FedaPay/CinetPay)
-router.post('/payment/callback', paymentCallback);
+// ROUTES ADMIN (Gestion de la boutique)
+router.put('/:id', protect, authorize('admin'), shopController.updateProduct);
+router.delete('/:id', protect, authorize('admin'), shopController.deleteProduct);
 
 module.exports = router;

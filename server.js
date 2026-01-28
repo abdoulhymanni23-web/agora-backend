@@ -23,6 +23,11 @@ app.use('/api/journals', require('./routes/journalRoutes'));
 app.use('/api/users', require('./routes/userRoutes'));
 app.use('/api/author', require('./routes/authorRoutes'));
 app.use('/api/editor', require('./routes/editorRoutes'));
+const paymentRoutes = require('./routes/paymentRoutes');
+const shopRoutes = require('./routes/shopRoutes');
+
+app.use('/api/payments', paymentRoutes);
+app.use('/api/shop', shopRoutes);
 // Cette ligne rend le dossier "uploads" accessible publiquement
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 const PORT = process.env.PORT || 5000;

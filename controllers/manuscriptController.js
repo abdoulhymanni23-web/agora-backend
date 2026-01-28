@@ -7,7 +7,25 @@ const { generateInvoicePDF } = require('../services/invoiceService');
 // Initialisation de Gemini
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 const { generateAttestationPDF } = require('../services/certificatService');
+const axios = require('axios'); // <--- Ajoutez cette ligne
+const paydunya = require('paydunya');
 
+// Setup (avec clés .env)
+const setup = new paydunya.Setup({
+  masterKey: process.env.PAYDUNYA_MASTER_KEY,
+  privateKey: process.env.PAYDUNYA_PRIVATE_KEY,
+  publicKey: process.env.PAYDUNYA_PUBLIC_KEY,
+  token: process.env.PAYDUNYA_TOKEN,
+  mode: 'test' // ou 'live'
+});
+
+// Infos magasin
+const store = new paydunya.Store({
+  name: "Agora International Publishing",
+  returnURL: `${process.env.FRONTEND_URL}/dashboard?status=success`,
+  cancelURL: `${process.env.FRONTEND_URL}/dashboard?status=cancel`,
+  callbackURL: `${process.env.BACKEND_URL}/api/manuscripts/paydunya-callback`
+});
 
 /**
  * LOGIQUE D'ENVOI DU PACK DE BIENVENUE (Confirmation + Facture)
@@ -254,7 +272,139 @@ const sendConfirmationToAuthor = async (authorEmail, authorName, manuscriptTitle
     });
   }
 };*/
+/**
+ * 1. INITIALISATION DE LA SOUMISSION (AVEC PAYDUUNIA)
+ * Cette route reçoit le fichier, crée le manuscrit et renvoie le lien de paiement.
+ */
+exports.initiateSubmission = async (req, res) => {
+  try {
+    const { title, subtitle, abstract, biography, keywords, domain, pubType, authors, institution } = req.body;
+    
+    if (!req.file) return res.status(400).json({ success: false, message: "Fichier PDF manquant." });
 
+    // Chemin local du fichier (Configuré via Multer)
+    const fileUrl = `${req.protocol}://${req.get('host')}/uploads/manuscripts/${req.file.filename}`;
+
+    // --- ANALYSE IA AVEC GEMINI ---
+    let aiAnalysis = { keywords: [], score: 0 };
+    try {
+      const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+      const prompt = `Analyse ce résumé : "${abstract}". Retourne UNIQUEMENT un JSON: {"keywords":[], "score": 80}`;
+      const result = await model.generateContent(prompt);
+      const jsonMatch = result.response.text().match(/\{.*\}/s);
+      if (jsonMatch) aiAnalysis = JSON.parse(jsonMatch[0]);
+    } catch (e) { console.error("IA Error:", e.message); }
+
+    // --- CRÉATION DU MANUSCRIT EN ATTENTE ---
+    const newManuscript = await Manuscript.create({
+      title, subtitle, abstract, biography, domain, institution,
+      publicationType: pubType,
+     // authors: authors ? JSON.parse(authors) : [],
+      keywords: keywords ? keywords.split(',').map(k => k.trim()) : aiAnalysis.keywords,
+      fileUrl,
+      author: req.user.id,
+      status: 'payment_pending', // Statut initial
+      aiAnalysis
+    });
+
+    // --- PRÉPARATION FACTURE PAYDUNYA ---
+   // Création de la facture PAR
+    const invoice = new paydunya.CheckoutInvoice(setup, store);
+    const amount = pubType === 'book' ? 150000 : 45000; // Montant en XOF
+    invoice.addItem(`Soumission Agora : ${title}`, 1, amount, amount, "Frais éditoriaux");
+    invoice.totalAmount = amount;
+    invoice.addCustomData("manuscriptId", newManuscript._id.toString());
+
+    invoice.create()
+      .then(() => {
+        res.status(201).json({
+          success: true,
+          paymentUrl: invoice.url,
+          token: invoice.token
+        });
+      })
+      .catch(err => {
+        console.error("PayDunya create error:", err);
+        res.status(500).json({ success: false, message: err.message });
+      });
+
+
+  } catch (err) {
+    console.error("Init Error:", err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+/**
+ * 2. WEBHOOK PAYDUUNIA (VALIDATION FINALE)
+ * Appelé par PayDuunia une fois le paiement réussi.
+ */
+exports.handlePayDuuniaCallback = async (req, res) => {
+  try {
+    const { status, metadata, external_id, amount } = req.body;
+
+    if (status === 'SUCCESS' || status === 'COMPLETED') {
+      const manuscript = await Manuscript.findById(metadata.manuscriptId).populate('author');
+
+      if (manuscript && manuscript.status === 'payment_pending') {
+        manuscript.status = 'submitted';
+        manuscript.payment = { transactionId: external_id, status: 'paid', amount: amount, paidAt: new Date() };
+        await manuscript.save();
+
+        // Envoi du Welcome Pack (Facture + Confirmation)
+        await sendWelcomePack(manuscript, manuscript.author, external_id, amount, 'XOF');
+      }
+    }
+    res.status(200).send("OK");
+  } catch (err) {
+    console.error("Webhook Error:", err);
+    res.status(500).send("Error");
+  }
+};
+
+/**
+ * 4. MISE À JOUR DU STATUT ET PUBLICATION (BOUTIQUE OU JOURNAL)
+ */
+exports.updateStatusAndPublish = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status, publishInShop, priceXOF } = req.body;
+
+    const manuscript = await Manuscript.findByIdAndUpdate(id, { status }, { new: true }).populate('author');
+
+    if (status === 'accepted') {
+      // 1. Attestation PDF
+      const certBuffer = await generateAttestationPDF({
+        authorName: manuscript.author.name,
+        title: manuscript.title,
+        date: new Date().toLocaleDateString('fr-FR')
+      });
+
+      // 2. Email de félicitations
+      await transporter.sendMail({
+        from: `"Agora Editorial" <${process.env.SMTP_USER}>`,
+        to: manuscript.author.email,
+        subject: "Félicitations : Manuscrit Accepté !",
+        attachments: [{ filename: "Attestation_Acceptation.pdf", content: certBuffer }]
+      });
+
+      // 3. Si c'est un livre et qu'on veut publier en boutique
+      if (manuscript.publicationType === 'book' && publishInShop) {
+        await Product.create({
+          title: manuscript.title,
+          author: manuscript.author._id,
+          description: manuscript.abstract,
+          price: priceXOF || 0,
+          category: manuscript.domain,
+          fileUrl: manuscript.fileUrl,
+          manuscriptRef: manuscript._id
+        });
+      }
+    }
+
+    res.json({ success: true, manuscript });
+  } catch (err) { res.status(500).json({ success: false, error: err.message }); }
+};
 /**
  * SOUMISSION DU MANUSCRIT (Supporte Simulation & Live)
  */
